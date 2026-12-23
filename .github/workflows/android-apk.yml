@@ -1,0 +1,77 @@
+name: Android APK
+
+# Builds a debug APK for every app folder under android/ that changed in a push,
+# or for the folder given when run by hand (Actions > Android APK > Run workflow).
+# Each app is a standalone Gradle project with its own wrapper: android/<app>/
+
+on:
+  push:
+    branches: [main]
+    paths: ["android/**"]
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "Folder name under android/ (empty = all apps)"
+        required: false
+        default: ""
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      apps: ${{ steps.list.outputs.apps }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: list
+        env:
+          INPUT_APP: ${{ github.event.inputs.app }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_APP" ]; then
+              apps="$INPUT_APP"
+            else
+              apps=$(ls -d android/*/ 2>/dev/null | xargs -n1 basename)
+            fi
+          elif [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE" 2>/dev/null; then
+            apps=$(ls -d android/*/ 2>/dev/null | xargs -n1 basename)
+          else
+            apps=$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- android/ | cut -d/ -f2 | sort -u)
+          fi
+          json=$(for a in $apps; do [ -f "android/$a/settings.gradle.kts" ] && echo "$a"; done | jq -R . | jq -cs .)
+          echo "apps=$json" >> "$GITHUB_OUTPUT"
+          echo "Apps to build: $json"
+
+  build:
+    needs: detect
+    if: needs.detect.outputs.apps != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJson(needs.detect.outputs.apps) }}
+    defaults:
+      run:
+        working-directory: android/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+      - name: Rename APK
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/*.apk "out/${{ matrix.app }}-debug.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app }}-apk
+          path: android/${{ matrix.app }}/out/*.apk
+          retention-days: 90
