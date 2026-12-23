@@ -15,6 +15,9 @@ on:
         required: false
         default: ""
 
+permissions:
+  contents: write
+
 jobs:
   detect:
     runs-on: ubuntu-latest
@@ -75,3 +78,38 @@ jobs:
           name: ${{ matrix.app }}-apk
           path: android/${{ matrix.app }}/out/*.apk
           retention-days: 90
+      - name: Publish APK to the apks branch
+        working-directory: .
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp "android/$APP/out/$APP-debug.apk" /tmp/
+          for i in 1 2 3 4 5; do
+            rm -rf /tmp/apks
+            if git ls-remote --exit-code origin apks >/dev/null; then
+              git clone --depth 1 --branch apks "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" /tmp/apks
+            else
+              mkdir /tmp/apks && cd /tmp/apks && git init -q -b apks && git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" && cd -
+            fi
+            cd /tmp/apks
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            mkdir -p "$APP" && cp "/tmp/$APP-debug.apk" "$APP/"
+            git add -A && git commit -q -m "APK $APP (${GITHUB_SHA::7})" || { echo "No change"; exit 0; }
+            git push origin apks && exit 0
+            cd - && sleep $((i * 5))
+          done
+          exit 1
+      - name: Publish GitHub release
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ matrix.app }}
+        run: |
+          tag="$APP-v${{ github.run_number }}"
+          gh release create "$tag" "android/$APP/out/$APP-debug.apk" \
+            --title "$APP (build ${{ github.run_number }})" \
+            --notes "APK debug de $APP compilado desde ${GITHUB_SHA::7}." \
+            --target "$GITHUB_SHA"
